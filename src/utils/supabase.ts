@@ -240,6 +240,26 @@ export async function recordSync(state: SyncStateInput): Promise<void> {
   if (error) throw error;
 }
 
+/**
+ * Return the newer valid ISO timestamp between two optional sync timestamps.
+ */
+export function pickLatestSyncTimestamp(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): string | null {
+  const candidates = [a, b]
+    .map((value) => {
+      if (!value) return null;
+      const ms = Date.parse(value);
+      return Number.isFinite(ms) ? { value, ms } : null;
+    })
+    .filter((entry): entry is { value: string; ms: number } => entry !== null);
+
+  if (candidates.length === 0) return null;
+  candidates.sort((left, right) => right.ms - left.ms);
+  return candidates[0].value;
+}
+
 export async function getStats(): Promise<VaultStats> {
   const supabase = getSupabaseClient();
 
@@ -281,14 +301,24 @@ export async function getStats(): Promise<VaultStats> {
     .order("last_sync_at", { ascending: false })
     .limit(1);
 
+  const { data: runData } = await supabase
+    .from("sync_runs")
+    .select("completed_at")
+    .eq("status", "completed")
+    .in("kind", ["stars", "reconcile", "full"])
+    .not("completed_at", "is", null)
+    .order("completed_at", { ascending: false })
+    .limit(1);
+
   return {
     total_repos: totalRepos ?? 0,
     with_embeddings: withEmbeddings ?? 0,
     with_readme: withReadme ?? 0,
     top_languages: topLangs,
-    last_sync:
-      (syncData?.[0] as { last_sync_at?: string } | undefined)?.last_sync_at ??
-      null,
+    last_sync: pickLatestSyncTimestamp(
+      (syncData?.[0] as { last_sync_at?: string } | undefined)?.last_sync_at,
+      (runData?.[0] as { completed_at?: string } | undefined)?.completed_at,
+    ),
   };
 }
 

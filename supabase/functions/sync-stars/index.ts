@@ -5,6 +5,7 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.0";
 import { fetchAllStarredRepos } from "../_shared/github.ts";
+import { formatError, upsertReposBatched } from "../_shared/upsert.ts";
 import {
   REPOS_TABLE,
   STAR_VAULT_SCHEMA,
@@ -47,30 +48,11 @@ Deno.serve(async (req) => {
       useEtags,
     });
 
-    const payload = fetchResult.repos.map((r) => ({
-      github_id: r.github_id,
-      full_name: r.full_name,
-      owner: r.owner,
-      name: r.name,
-      description: r.description,
-      topics: r.topics,
-      language: r.language,
-      stargazers_count: r.stargazers_count,
-      forks_count: r.forks_count,
-      license: r.license,
-      html_url: r.html_url,
-      default_branch: r.default_branch,
-      starred_at: r.starred_at,
-      raw_data: r.raw_data,
-    }));
-
-    const { data: upsertRow, error: upsertErr } = await supabase.rpc(
-      "upsert_repos",
-      { payload, run_id: runId },
+    const { added, updated } = await upsertReposBatched(
+      supabase,
+      fetchResult.repos,
+      runId,
     );
-    if (upsertErr) throw upsertErr;
-    const { added = 0, updated = 0 } =
-      (Array.isArray(upsertRow) ? upsertRow[0] : upsertRow) ?? {};
 
     await supabase
       .from(SYNC_RUNS_TABLE)
@@ -93,7 +75,7 @@ Deno.serve(async (req) => {
       updated,
     });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
+    const msg = formatError(error);
     await supabase
       .from(SYNC_RUNS_TABLE)
       .update({
