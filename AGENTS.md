@@ -2,16 +2,12 @@
 
 ## Project Overview
 
-Star Vault is a Supabase-only GitHub stars intelligence system.
-
-It imports starred repos from GitHub, fetches README/package metadata,
-generates OpenRouter embeddings, and serves semantic retrieval through an MCP
-server.
+Star Vault is a Supabase-only GitHub stars intelligence system. It imports starred repos from GitHub, fetches README/package metadata, generates OpenRouter embeddings, and serves semantic retrieval through an MCP server.
 
 ## Canonical Runtime
 
 - Runtime: Bun + TypeScript
-- Backend: Supabase only
+- Backend: Supabase only (legacy Convex artifacts are removed)
 - Schema: `star_vault`
 - Tables: `repos`, `sync_state`
 - Search RPC: `search_repos`
@@ -19,30 +15,28 @@ server.
 - Optional direct OpenAI fallback: `text-embedding-3-small`
 - Optional embedding provider: Gemini `gemini-embedding-001` with 1536 output dimensions
 
-Legacy Convex artifacts have been removed and are no longer part of this
-repository.
-
 ## Commands
 
 ```bash
 # Install / checks
 bun install
 bun run typecheck
+bun test             # Includes Node/Deno parity test for buildEmbeddingInput (requires deno on PATH)
+bun run verify       # Read-only schema and RPC probes (< 1s; run first after any migration)
 
 # Sync lifecycle
 bun run import
 bun run fetch-content
 bun run embeddings
 bun run sync
+bun run reconcile
 bun run stats
 
 # MCP server
 bun run mcp
 ```
 
-## CLI Flags
-
-Supported on sync-style commands:
+### CLI Flags (sync-style commands)
 
 - `--max-pages <n>`
 - `--content-limit <n>`
@@ -54,64 +48,44 @@ Supported on sync-style commands:
 
 ## Database Migrations
 
-Apply in order:
+Apply in order under `supabase/migrations/`:
 
-1. `supabase/migrations/0001_initial_schema.sql`
-2. `supabase/migrations/0002_move_to_public_schema.sql` (obsolete no-op)
-3. `supabase/migrations/0003..0013_legacy_remote_placeholder.sql`
-4. `supabase/migrations/0014_reconcile_star_vault_canonical.sql`
-5. `supabase/migrations/0015..0025_*.sql`
-
-The canonical reconciliation starts in `0014`; provider/freshness search
-behavior is owned by `0024` and `0025`.
+1. `0001_initial_schema.sql` (plus `0002` obsolete no-op, `0003..0013` legacy remote placeholders; see `supabase/migrations/REPAIR.md` if migration table needs repair)
+2. `0014_reconcile_star_vault_canonical.sql` (canonical reconciliation base)
+3. `0015_sync_infrastructure.sql` (ETag cache, `sync_runs`, `seen_at`, `embedding_input_hash`)
+4. `0016_vector_ip_ops.sql` (HNSW on `vector_ip_ops`)
+5. `0017_upsert_repos_rpc.sql` (bulk upsert with `xmax=0`)
+6. `0018_pg_cron_jobs.sql` and `0019_reconcile_cron_fix.sql` (hourly + weekly `sync-reconcile` cron)
+7. `0020_upsert_repos_dedupe.sql`, `0021_delete_unseen_repos_rpc.sql`, `0022_remove_orphan_daily_cron.sql`
+8. `0023_invoke_edge_function_via_vault.sql` (read service-role JWT from Vault on Supabase Cloud)
+9. `0024_embedding_provider_and_freshness.sql` and `0025_openrouter_embedding_provider.sql` (OpenRouter default + provider-filtered `search_repos` and freshness state)
 
 ## Operational Runbook
 
-### Daily/Manual Sync
+### Daily Sync & Parity Guard
 
 ```bash
 bun run sync
-```
-
-### OpenRouter alignment
-
-The canonical provider is OpenRouter `openai/text-embedding-3-small` (1536d).
-Apply migration `0025`, configure the protected Supabase secrets, deploy
-`sync-embeddings`, then run `bun run embeddings` locally until all fetched rows
-report the OpenRouter provider/model and `needs_embedding=false`. Local `.env`
-changes do not affect the hourly Edge Function; verify both paths separately.
-
-Recommended constrained smoke run:
-
-```bash
+# Constrained smoke run:
 bun run sync --max-pages 1 --content-limit 10 --embedding-limit 10
 ```
 
-### Read-Path Smoke Checks
+`bun test` verifies Node/Deno parity for `buildEmbeddingInput` so the CLI and Edge Function produce identical content hashes without churning embeddings (must pass whenever either builder changes).
 
-1. `bun run stats` returns coherent counts and last sync timestamp.
-2. `bun run import --max-pages 1` can read current starred repos.
-3. Semantic search works with real embeddings (`search_repos` RPC or MCP tool).
+### OpenRouter Alignment
 
-### MCP Smoke
+1. Apply migration `0025`, set Supabase Edge Function secrets, and deploy `sync-embeddings`.
+2. Run `bun run embeddings` locally until all fetched rows report the OpenRouter provider/model and `needs_embedding=false`. Local `.env` changes do not affect the hourly Edge Function; verify both paths separately.
 
-Run `bun run mcp` and verify:
+### Smoke Checks
 
-- `search_repos`
-- `get_repo_details`
-- `list_by_language`
-- `find_similar`
-- `get_stats`
-
-If MCP startup fails schema checks, re-apply `0014_reconcile_star_vault_canonical.sql`.
+1. `bun run verify` passes all schema/RPC probes.
+2. `bun run stats` returns coherent counts and last sync timestamp.
+3. `bun run import --max-pages 1` reads current starred repos.
+4. `bun run mcp` verifies `search_repos`, `get_repo_details`, `list_by_language`, `find_similar`, and `get_stats` (re-apply `0014` if startup schema checks fail).
 
 ## Troubleshooting
 
-- Missing env vars: ensure `.env` defines `SUPABASE_URL`,
-  `SUPABASE_SERVICE_ROLE_KEY`, `GITHUB_TOKEN`, and `OPENROUTER_API_KEY`
-  (or `OPENAI_API_KEY` with `EMBEDDING_PROVIDER=openai`; Gemini remains
-  available with `GEMINI_API_KEY` / `GOOGLE_API_KEY` when explicitly selected).
-- Repeated content fetches: candidates are based on missing or stale
-  `content_checked_at`; default staleness is 30 days.
-- Search field drift: provider-filtered `search_repos` output is owned by
-  migrations `0024` and `0025`.
+- Missing env vars: `.env` needs `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `GITHUB_TOKEN`, and `OPENROUTER_API_KEY` (or `OPENAI_API_KEY` with `EMBEDDING_PROVIDER=openai`; Gemini needs `GEMINI_API_KEY` / `GOOGLE_API_KEY`).
+- Repeated content fetches: candidates use missing or stale `content_checked_at` (30-day default staleness).
+- Search field drift: provider-filtered `search_repos` output is owned by `0014`, `0016`, `0024`, and `0025`.
