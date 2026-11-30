@@ -10,6 +10,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.0";
 import { fetchAllStarredRepos } from "../_shared/github.ts";
 import { isSafeToReconcile, type SyncRun } from "../_shared/reconcile.ts";
+import { formatError, upsertReposBatched } from "../_shared/upsert.ts";
 import {
   REPOS_TABLE,
   STAR_VAULT_SCHEMA,
@@ -57,29 +58,8 @@ Deno.serve(async (req) => {
       useEtags: false,
     });
 
-    // Upsert each observed repo with seen_at = runId.
-    const payload = fetchResult.repos.map((r) => ({
-      github_id: r.github_id,
-      full_name: r.full_name,
-      owner: r.owner,
-      name: r.name,
-      description: r.description,
-      topics: r.topics,
-      language: r.language,
-      stargazers_count: r.stargazers_count,
-      forks_count: r.forks_count,
-      license: r.license,
-      html_url: r.html_url,
-      default_branch: r.default_branch,
-      starred_at: r.starred_at,
-      raw_data: r.raw_data,
-    }));
-
-    const { error: upsertErr } = await supabase.rpc("upsert_repos", {
-      payload,
-      run_id: runId,
-    });
-    if (upsertErr) throw upsertErr;
+    // Upsert each observed repo with seen_at = runId in bounded batches.
+    await upsertReposBatched(supabase, fetchResult.repos, runId);
 
     const run: SyncRun = {
       id: runId,
@@ -142,12 +122,7 @@ Deno.serve(async (req) => {
   } catch (error) {
     // Supabase PostgrestError is not an Error instance — has .message,
     // .details, .hint, .code. Preserve whatever shape we got.
-    const msg =
-      error instanceof Error
-        ? error.message
-        : typeof error === "object" && error !== null
-          ? JSON.stringify(error)
-          : String(error);
+    const msg = formatError(error);
     await supabase
       .from(SYNC_RUNS_TABLE)
       .update({
