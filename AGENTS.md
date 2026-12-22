@@ -22,7 +22,7 @@ Star Vault is a Supabase-only GitHub stars intelligence system. It imports starr
 bun install
 bun run typecheck
 bun test             # Includes Node/Deno parity test for buildEmbeddingInput (requires deno on PATH)
-bun run verify       # Read-only schema and RPC probes (< 1s; run first after any migration)
+bun run verify       # Schema and RPC probes; inserts and deletes one throwaway sync_runs row (< 1s; run first after any migration)
 
 # Sync lifecycle
 bun run import
@@ -81,11 +81,11 @@ bun run sync --max-pages 1 --content-limit 10 --embedding-limit 10
 
 1. `bun run verify` passes all schema/RPC probes.
 2. `bun run stats` returns coherent counts and last sync timestamp.
-3. `bun run import --max-pages 1` reads current starred repos.
-4. `bun run mcp` verifies `search_repos`, `get_repo_details`, `list_by_language`, `find_similar`, and `get_stats` (re-apply `0014` if startup schema checks fail).
+3. `bun run import --max-pages 1` fetches one page of starred repos and upserts it into `repos`.
+4. `bun run mcp` probes the `repos` table and `search_repos`, then keeps running as a stdio server. Test `search_repos`, `get_repo_details`, `list_by_language`, `find_similar`, and `get_stats` through an MCP client. If the startup probe fails, apply the missing migrations in order; the provider-filtered `search_repos` it calls comes from `0024` and `0025`, not `0014`.
 
 ## Troubleshooting
 
 - Missing env vars: `.env` needs `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `GITHUB_TOKEN`, and `OPENROUTER_API_KEY` (or `OPENAI_API_KEY` with `EMBEDDING_PROVIDER=openai`; Gemini needs `GEMINI_API_KEY` / `GOOGLE_API_KEY`).
 - Repeated content fetches: candidates use missing or stale `content_checked_at` (30-day default staleness).
-- Search field drift: provider-filtered `search_repos` output is owned by `0014`, `0016`, `0024`, and `0025`.
+- Search field drift: `0025` holds the current provider-filtered `search_repos` definition; change it in a new migration.
