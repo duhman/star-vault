@@ -81,7 +81,7 @@ bun run sync --max-pages 1 --content-limit 10 --embedding-limit 10
 
 1. `bun run verify` passes all schema/RPC probes.
 2. `bun run stats` returns coherent counts and last sync timestamp.
-3. `bun run import --max-pages 1` fetches one page of starred repos and upserts it into `repos`.
+3. `bun run import --max-pages 1` requests at most one page of starred repos, can write sync or cache state, and upserts any repos returned into `repos`. An HTTP 304 with zero repo writes is fine.
 4. `bun run mcp` probes the `repos` table and `search_repos`, then keeps running as a stdio server. Test `search_repos`, `get_repo_details`, `list_by_language`, `find_similar`, and `get_stats` through an MCP client. If the startup probe fails, apply the missing migrations in order; the provider-filtered `search_repos` it calls comes from `0024` and `0025`, not `0014`.
 
 ## Troubleshooting
